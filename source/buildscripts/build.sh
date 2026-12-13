@@ -91,10 +91,14 @@ if [ $ASAN = true ]; then
 fi
 
 if [ $BUILD_TYPE = "release" ]; then
-	# 0.51.0-22: -DNDEBUG. The NDK toolchain leaves CMAKE_<LANG>_FLAGS_RELEASE
-	# empty for BUILD_TYPE=release, so asserts were compiled into release builds.
-	CFLAGS="$CFLAGS -O3 -DNDEBUG"
-	CXXFLAGS="$CXXFLAGS -O3 -DNDEBUG"
+	# Optimized for Infinix GT 20 Pro (MediaTek Dimensity 8200 Ultimate / Cortex-A78 + Mali-G610)
+	if [[ $ARCH = "arm64" ]]; then
+		CFLAGS="$CFLAGS -O3 -DNDEBUG -mcpu=cortex-a78 -mtune=cortex-a78"
+		CXXFLAGS="$CXXFLAGS -O3 -DNDEBUG -mcpu=cortex-a78 -mtune=cortex-a78"
+	else
+		CFLAGS="$CFLAGS -O3 -DNDEBUG"
+		CXXFLAGS="$CXXFLAGS -O3 -DNDEBUG"
+	fi
 else
 	CFLAGS="$CFLAGS -O0 -g"
 	CXXFLAGS="$CXXFLAGS -O0 -g"
