@@ -1577,17 +1577,15 @@ class MainActivity : AppCompatActivity() {
      * backend. Quality therefore scales both map resolution and a compile-time
      * PCF kernel in the receiver shader.
      */
-    private fun selectedAndroidShadowQualityProfile(): AndroidShadowQualityProfile {
+        private fun selectedAndroidShadowQualityProfile(): AndroidShadowQualityProfile {
         return when (prefs.getString("gs_shadow_quality", "medium") ?: "medium") {
-            "low" -> AndroidShadowQualityProfile("low", "2048", 1, 4, "1.25")
-            "high" -> AndroidShadowQualityProfile("high", "4096", 3, 16, "1.75")
-            // 0.51.0-22: an 8192 map cost ~25 % frame rate on Adreno 650 at
-            // 1080p (26 vs 34 fps) for detail a 4096 map with the cubic
-            // 16-tap kernel already resolves; Very High keeps the better filter.
-            "very_high" -> AndroidShadowQualityProfile("very_high", "4096", 4, 16, "1.75")
-            else -> AndroidShadowQualityProfile("medium", "4096", 2, 9, "1.50")
+            "low" -> AndroidShadowQualityProfile("low", "1024", 1, 4, "1.25")
+            "high" -> AndroidShadowQualityProfile("high", "2048", 2, 9, "1.50")
+            "very_high" -> AndroidShadowQualityProfile("very_high", "2048", 2, 9, "1.50")
+            else -> AndroidShadowQualityProfile("medium", "1024", 1, 4, "1.25")
         }
     }
+
 
     /**
      * Rewrites only two guarded compile-time constants in the bundled receiver.
@@ -1651,7 +1649,7 @@ class MainActivity : AppCompatActivity() {
                 "player shadows" to if (prefs.getBoolean("gs_player_shadows", true)) "true" else "false",
                 "actor shadows" to if (prefs.getBoolean("gs_actor_shadows", true)) "true" else "false",
                 "object shadows" to if (prefs.getBoolean("gs_object_shadows", true)) "true" else "false",
-                "terrain shadows" to if (prefs.getBoolean("gs_terrain_shadows", true)) "true" else "false",
+                "terrain shadows" to "false",
                 "enable indoor shadows" to if (prefs.getBoolean("gs_indoor_shadows", true)) "true" else "false",
                 "number of shadow maps" to shadowMapCount,
                 "shadow map resolution" to shadowMapResolution,
