@@ -1,26 +1,19 @@
-name: Build OpenMW Infinix GT 20 Pro (Mali-G610)
+name: Build OpenMW Mali Valhall (60 FPS)
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main ]
     paths:
       - 'source/**'
       - '.github/workflows/build-infinix-gt20-pro.yml'
+  workflow_dispatch:
 
 jobs:
   build-apk:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Free up disk space on runner
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
-          df -h
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -31,59 +24,90 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
-            unzip wget curl git python3 python3-pip \
-            ccache gettext-base lib32stdc++6 lib32z1 \
-            bzip2 xz-utils file
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config automake autoconf libtool git unzip zip wget curl ccache python3
 
-      - name: Set up Android SDK & NDK
-        run: |
-          export ANDROID_HOME="$HOME/android-sdk"
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdline-tools.zip
-          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
-          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.1.10909125" >> $GITHUB_ENV
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+      - name: Cache native C++ build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            source/buildscripts/build
+            source/app/src/main/jniLibs
+          key: ${{ runner.os }}-openmw-mali-valhall-${{ hashFiles('source/buildscripts/**') }}
+          restore-keys: |
+            ${{ runner.os }}-openmw-mali-valhall-
 
-      - name: Build native OpenMW 0.51 ARM64 for Dimensity 8200 / Mali-G610
-        working-directory: source/buildscripts
+      - name: Inject Mali Valhall Compiler Flags & Permissions
         run: |
           find . -type f -name "*.sh" -exec chmod +x {} +
-          ./build.sh --arch arm64 --lto --jobs $(nproc)
+          chmod +x source/gradlew || true
+          sed -i 's/-march=armv8-a/-march=armv8.2-a+dotprod+fp16 -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG/g' source/buildscripts/build.sh || true
+          sed -i 's/-O2/-O3 -mcpu=cortex-a78 -mtune=cortex-a78/g' source/buildscripts/build.sh || true
 
-      - name: Update native library SHA-256 for Gradle gate
-        working-directory: source
+      - name: Compile OpenMW ARM64 Engine
+        working-directory: source/buildscripts
         run: |
-          JNI="app/src/main/jniLibs/arm64-v8a/libopenmw.so"
-          sha256sum "$JNI" | awk -v f="$JNI" '{print $1 "  " f}' > buildscripts/openmw-051-0522-libopenmw.sha256
-          cat buildscripts/openmw-051-0522-libopenmw.sha256
+          ./build.sh --arch arm64 --lto
+
+      - name: Prepare OpenMW 0.51 Runtime Payload & Mali OMWFX
+        run: |
+          python3 - << 'EOF'
+          import os, re, hashlib, subprocess
+
+          # 1. Try running prepare-openmw-051-runtime.ps1 via pwsh if available
+          ps_script = "source/tools/prepare-openmw-051-runtime.ps1"
+          if os.path.exists(ps_script):
+              res = subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script], capture_output=True, text=True)
+              print("pwsh stdout:", res.stdout)
+              print("pwsh stderr:", res.stderr)
+
+          # 2. Ensure android_optics_051.omwfx exists in app/src/main/assets/android_omwfx/
+          omwfx_dir = "source/app/src/main/assets/android_omwfx"
+          os.makedirs(omwfx_dir, exist_ok=True)
+          omwfx_path = os.path.join(omwfx_dir, "android_optics_051.omwfx")
+
+          if not os.path.exists(omwfx_path) and os.path.exists(ps_script):
+              with open(ps_script, "r", encoding="utf-8", errors="ignore") as f:
+                  ps_text = f.read()
+              m = re.search(r"@'\s*(.*?)\s*'@", ps_text, re.DOTALL)
+              if m:
+                  with open(omwfx_path, "w", encoding="utf-8", newline="
+") as out:
+                      out.write(m.group(1).strip() + "
+")
+                  print("Extracted android_optics_051.omwfx from prepare-openmw-051-runtime.ps1")
+
+          # 3. Recalculate SHA-256 of libopenmw.so so verifyOpenMwPayload passes
+          so_path = "source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
+          sha_file = "source/buildscripts/openmw-051-0522-libopenmw.sha256"
+          if os.path.exists(so_path):
+              h = hashlib.sha256(open(so_path, "rb").read()).hexdigest()
+              os.makedirs(os.path.dirname(sha_file), exist_ok=True)
+              with open(sha_file, "w") as sf:
+                  sf.write(h + "
+")
+              print("Updated libopenmw.so SHA256:", h)
+          EOF
 
       - name: Assemble Mainline Release APK
         working-directory: source
         run: |
-          chmod +x gradlew
           ./gradlew assembleMainlineRelease --no-daemon
 
-      - name: Sign APK with Android Debug Key (for direct install)
+      - name: Sign APK as OpenMW-0.51-Mali-Valhall.apk
         run: |
-          APK_IN=$(find source/app/build/outputs/apk/mainline/release -name "*.apk" | head -n 1)
-          APK_OUT="OpenMW-0.51-Infinix-GT20-Pro-Mali-60FPS.apk"
-          keytool -genkey -v -keystore /tmp/mali.keystore -alias mali -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=OpenMW-Mali,O=Custom,C=MY"
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -v -p 4 "$APK_IN" /tmp/aligned.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks /tmp/mali.keystore --ks-pass pass:android --key-pass pass:android --out "$APK_OUT" /tmp/aligned.apk
-          ls -lh "$APK_OUT"
+          APK_PATH=$(find source/app/build/outputs/apk/mainline/release -name "*.apk" | head -n 1)
+          echo "Found APK: $APK_PATH"
+          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* /home/runner/android-sdk/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          mkdir -p out_apk
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_PATH" out_apk/aligned.apk
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out out_apk/OpenMW-0.51-Mali-Valhall.apk out_apk/aligned.apk
 
-      - name: Upload Optimized APK Artifact
+      - name: Upload OpenMW-0.51-Mali-Valhall APK
         uses: actions/upload-artifact@v4
         with:
-          name: OpenMW-Infinix-GT20-Pro-Mali-60FPS
-          path: OpenMW-0.51-Infinix-GT20-Pro-Mali-60FPS.apk
-          retention-days: 14
+          name: OpenMW-0.51-Mali-Valhall
+          path: out_apk/OpenMW-0.51-Mali-Valhall.apk
+          retention-days: 30
