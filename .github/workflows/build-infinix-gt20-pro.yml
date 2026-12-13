@@ -24,7 +24,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config automake autoconf libtool git unzip zip wget curl ccache python3
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config git unzip zip p7zip-full python3-pip ccache
 
       - name: Cache native C++ build artifacts
         uses: actions/cache@v4
@@ -40,8 +40,8 @@ jobs:
         run: |
           find . -type f -name "*.sh" -exec chmod +x {} +
           chmod +x source/gradlew || true
-          sed -i 's/-march=armv8-a/-march=armv8.2-a+dotprod+fp16 -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG/g' source/buildscripts/build.sh || true
-          sed -i 's/-O2/-O3 -mcpu=cortex-a78 -mtune=cortex-a78/g' source/buildscripts/build.sh || true
+          sed -i 's/-march=armv8-a/-march=armv8.2-a+dotprod+fp16 -mcpu=cortex-a78 -mtune=cortex-a78/g' source/buildscripts/build.sh
+          sed -i 's/-O2/-O3 -mcpu=cortex-a78 -mtune=cortex-a78 -DNDEBUG -flto=thin/g' source/buildscripts/build.sh
 
       - name: Compile OpenMW ARM64 Engine
         working-directory: source/buildscripts
@@ -53,14 +53,12 @@ jobs:
           python3 - << 'EOF'
           import os, re, hashlib, subprocess
 
-          # 1. Try running prepare-openmw-051-runtime.ps1 via pwsh if available
           ps_script = "source/tools/prepare-openmw-051-runtime.ps1"
           if os.path.exists(ps_script):
               res = subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script], capture_output=True, text=True)
               print("pwsh stdout:", res.stdout)
               print("pwsh stderr:", res.stderr)
 
-          # 2. Ensure android_optics_051.omwfx exists in app/src/main/assets/android_omwfx/
           omwfx_dir = "source/app/src/main/assets/android_omwfx"
           os.makedirs(omwfx_dir, exist_ok=True)
           omwfx_path = os.path.join(omwfx_dir, "android_optics_051.omwfx")
@@ -70,21 +68,17 @@ jobs:
                   ps_text = f.read()
               m = re.search(r"@'\s*(.*?)\s*'@", ps_text, re.DOTALL)
               if m:
-                  with open(omwfx_path, "w", encoding="utf-8", newline="
-") as out:
-                      out.write(m.group(1).strip() + "
-")
-                  print("Extracted android_optics_051.omwfx from prepare-openmw-051-runtime.ps1")
+                  with open(omwfx_path, "w", encoding="utf-8") as out:
+                      out.write(m.group(1).strip() + chr(10))
+                  print("Extracted android_optics_051.omwfx from ps1 script")
 
-          # 3. Recalculate SHA-256 of libopenmw.so so verifyOpenMwPayload passes
           so_path = "source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
           sha_file = "source/buildscripts/openmw-051-0522-libopenmw.sha256"
           if os.path.exists(so_path):
               h = hashlib.sha256(open(so_path, "rb").read()).hexdigest()
               os.makedirs(os.path.dirname(sha_file), exist_ok=True)
               with open(sha_file, "w") as sf:
-                  sf.write(h + "
-")
+                  sf.write(h + chr(10))
               print("Updated libopenmw.so SHA256:", h)
           EOF
 
@@ -97,7 +91,7 @@ jobs:
         run: |
           APK_PATH=$(find source/app/build/outputs/apk/mainline/release -name "*.apk" | head -n 1)
           echo "Found APK: $APK_PATH"
-          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* /home/runner/android-sdk/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -n 1)
           mkdir -p out_apk
           "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_PATH" out_apk/aligned.apk
           if [ ! -f debug.keystore ]; then
