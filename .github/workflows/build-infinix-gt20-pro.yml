@@ -86,20 +86,7 @@ jobs:
               cp "source/app/src/main/assets/libopenmw/resources/vfs/shaders/adjustments.omwfx" "$OPTICS_DEST"
               echo "Fallback: populated android_optics_051.omwfx from adjustments.omwfx"
             else
-              printf 'uniform_float uDummy {
-    default = 0.0;
-    min = 0.0;
-    max = 1.0;
-}
-fragment main {
-    omw_FragColor = omw_GetLastShader(omw_TexCoord);
-}
-technique {
-    passes = main;
-    version = "0.51";
-    description = "Fallback passthrough optics shader";
-}
-' > "$OPTICS_DEST"
+              echo 'technique { passes = main; version = "0.51"; description = "Fallback passthrough optics shader"; }' > "$OPTICS_DEST"
               echo "Fallback: generated minimal valid OMWFX shader at $OPTICS_DEST"
             fi
           fi
