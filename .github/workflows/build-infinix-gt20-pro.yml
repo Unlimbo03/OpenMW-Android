@@ -75,7 +75,6 @@ jobs:
             cp -rn source/buildscripts/build/arm64/openmw-prefix/etc/openmw/* source/app/src/main/assets/libopenmw/etc/ || true
           fi
 
-          # Ensure android_optics_051.omwfx exists for verifyOpenMwPayload
           OPTICS_DEST="source/app/src/main/assets/android_omwfx/android_optics_051.omwfx"
           if [ ! -f "$OPTICS_DEST" ]; then
             mkdir -p "$(dirname "$OPTICS_DEST")"
@@ -87,8 +86,7 @@ jobs:
               cp "source/app/src/main/assets/libopenmw/resources/vfs/shaders/adjustments.omwfx" "$OPTICS_DEST"
               echo "Fallback: populated android_optics_051.omwfx from adjustments.omwfx"
             else
-              cat << 'EOF' > "$OPTICS_DEST"
-uniform_float uDummy {
+              printf 'uniform_float uDummy {
     default = 0.0;
     min = 0.0;
     max = 1.0;
@@ -99,9 +97,9 @@ fragment main {
 technique {
     passes = main;
     version = "0.51";
-    description = "Fallback passthrough optics shader for Mali Valhall build";
+    description = "Fallback passthrough optics shader";
 }
-EOF
+' > "$OPTICS_DEST"
               echo "Fallback: generated minimal valid OMWFX shader at $OPTICS_DEST"
             fi
           fi
