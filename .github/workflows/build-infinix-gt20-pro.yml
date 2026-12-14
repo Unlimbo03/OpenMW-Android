@@ -41,22 +41,11 @@ jobs:
         run: |
           find . -type f -name "*.sh" -exec chmod +x {} +
           chmod +x source/gradlew || true
-          cat << 'EOF' > inject_mali.py
-          path = "source/buildscripts/build.sh"
-          with open(path, "r", encoding="utf-8") as f:
-              txt = f.read()
-          flags = "-mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"
-          if "cortex-a78" not in txt:
-              header = 'export CFLAGS="${CFLAGS} ' + flags + '"
-export CXXFLAGS="${CXXFLAGS} ' + flags + '"
-'
-              txt = header + txt
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(txt)
-              print("Injected Cortex-A78 Mali flags into build.sh")
-          EOF
-          python3 inject_mali.py
-          rm -f inject_mali.py
+          if ! grep -q "cortex-a78" source/buildscripts/build.sh; then
+            sed -i '1i export CXXFLAGS="${CXXFLAGS} -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"' source/buildscripts/build.sh
+            sed -i '1i export CFLAGS="${CFLAGS} -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"' source/buildscripts/build.sh
+            echo "Injected Cortex-A78 Mali flags into build.sh"
+          fi
 
       - name: Compile OpenMW ARM64 Engine & Package Runtime Assets
         working-directory: source/tools
@@ -65,44 +54,21 @@ export CXXFLAGS="${CXXFLAGS} ' + flags + '"
 
       - name: Verify Runtime Assets & Update SHA-256 Gate
         run: |
-          cat << 'EOF' > verify_assets.py
-          import os, re, hashlib, subprocess, sys
-
-          ps_script = "source/tools/prepare-openmw-051-runtime.ps1"
-          if os.path.exists(ps_script):
-              res = subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script], capture_output=True, text=True)
-              print("pwsh stdout:", res.stdout)
-              print("pwsh stderr:", res.stderr)
-
-          omwfx_dir = "source/app/src/main/assets/android_omwfx"
-          os.makedirs(omwfx_dir, exist_ok=True)
-          omwfx_path = os.path.join(omwfx_dir, "android_optics_051.omwfx")
-
-          if not os.path.exists(omwfx_path) and os.path.exists(ps_script):
-              with open(ps_script, "r", encoding="utf-8", errors="ignore") as f:
-                  ps_text = f.read()
-              m = re.search(r"@'\s*(.*?)\s*'@", ps_text, re.DOTALL)
-              if m:
-                  with open(omwfx_path, "w", encoding="utf-8") as out:
-                      out.write(m.group(1).strip() + "\n")
-
-          res_dir = "source/app/src/main/assets/libopenmw/resources"
-          if not os.path.isdir(res_dir) or len(os.listdir(res_dir)) == 0:
-              print("ERROR: Runtime assets missing at", res_dir)
-              sys.exit(1)
-          print("Runtime assets verified:", os.listdir(res_dir))
-
-          so_path = "source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
-          sha_file = "source/buildscripts/openmw-051-0522-libopenmw.sha256"
-          if os.path.exists(so_path):
-              h = hashlib.sha256(open(so_path, "rb").read()).hexdigest()
-              os.makedirs(os.path.dirname(sha_file), exist_ok=True)
-              with open(sha_file, "w") as sf:
-                  sf.write(h + "\n")
-              print("Updated libopenmw.so SHA256:", h)
-          EOF
-          python3 verify_assets.py
-          rm -f verify_assets.py
+          if [ -f "source/tools/prepare-openmw-051-runtime.ps1" ]; then
+            pwsh -NoProfile -ExecutionPolicy Bypass -File source/tools/prepare-openmw-051-runtime.ps1 || true
+          fi
+          if [ ! -d "source/app/src/main/assets/libopenmw/resources" ] || [ -z "$(ls -A source/app/src/main/assets/libopenmw/resources)" ]; then
+            echo "ERROR: Runtime assets missing at source/app/src/main/assets/libopenmw/resources"
+            exit 1
+          fi
+          echo "Runtime assets verified successfully"
+          SO_PATH="source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
+          SHA_FILE="source/buildscripts/openmw-051-0522-libopenmw.sha256"
+          if [ -f "$SO_PATH" ]; then
+            mkdir -p "$(dirname "$SHA_FILE")"
+            sha256sum "$SO_PATH" | awk '{print $1}' > "$SHA_FILE"
+            echo "Updated libopenmw.so SHA256: $(cat "$SHA_FILE")"
+          fi
 
       - name: Assemble Mainline Release APK
         working-directory: source
