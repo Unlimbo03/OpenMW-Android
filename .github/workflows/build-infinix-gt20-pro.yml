@@ -1,19 +1,17 @@
 name: Build OpenMW Mali Valhall (60 FPS)
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
     paths:
       - 'source/**'
       - '.github/workflows/build-infinix-gt20-pro.yml'
+  workflow_dispatch:
 
 jobs:
   build-apk:
     name: Build OpenMW-0.51-Mali-Valhall-v1 APK
     runs-on: ubuntu-22.04
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,36 +19,44 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
           java-version: '17'
+          distribution: 'temurin'
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config git wget curl unzip zip python3 python3-pip p7zip-full ccache
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config git unzip zip p7zip-full python3-pip ccache
 
       - name: Cache native C++ build artifacts
         uses: actions/cache@v4
         with:
           path: |
             source/buildscripts/build
-            source/buildscripts/toolchain
-            source/buildscripts/downloads
-          key: openmw-051-mali-valhall-arm64-${{ hashFiles('source/buildscripts/build.sh') }}
+            source/app/src/main/jniLibs
+          key: ${{ runner.os }}-openmw-mali-valhall-v1-${{ hashFiles('source/buildscripts/build.sh') }}
           restore-keys: |
-            openmw-051-mali-valhall-arm64-
+            ${{ runner.os }}-openmw-mali-valhall-v1-
 
       - name: Inject Mali Valhall Compiler Flags & Permissions
         run: |
           find . -type f -name "*.sh" -exec chmod +x {} +
-          python3 -c '
-          p = "source/buildscripts/build.sh"
-          txt = open(p, encoding="utf-8").read()
+          chmod +x source/gradlew || true
+          cat << 'EOF' > inject_mali.py
+          path = "source/buildscripts/build.sh"
+          with open(path, "r", encoding="utf-8") as f:
+              txt = f.read()
           flags = "-mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"
           if "cortex-a78" not in txt:
-              txt = "export CFLAGS="${CFLAGS} " + flags + """ + chr(10) + "export CXXFLAGS="${CXXFLAGS} " + flags + """ + chr(10) + txt
-              open(p, "w", encoding="utf-8").write(txt)
-          '
+              header = 'export CFLAGS="${CFLAGS} ' + flags + '"
+export CXXFLAGS="${CXXFLAGS} ' + flags + '"
+'
+              txt = header + txt
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Injected Cortex-A78 Mali flags into build.sh")
+          EOF
+          python3 inject_mali.py
+          rm -f inject_mali.py
 
       - name: Compile OpenMW ARM64 Engine & Package Runtime Assets
         working-directory: source/tools
@@ -59,30 +65,65 @@ jobs:
 
       - name: Verify Runtime Assets & Update SHA-256 Gate
         run: |
-          if [ ! -d "source/app/src/main/assets/libopenmw/resources" ] || [ -z "$(ls -A source/app/src/main/assets/libopenmw/resources)" ]; then
-            echo "ERROR: Runtime assets missing in source/app/src/main/assets/libopenmw/resources"
-            exit 1
-          fi
-          sha256sum source/app/src/main/jniLibs/arm64-v8a/libopenmw.so | awk '{print $1}' > source/buildscripts/openmw-051-0522-libopenmw.sha256
-          cat source/buildscripts/openmw-051-0522-libopenmw.sha256
+          cat << 'EOF' > verify_assets.py
+          import os, re, hashlib, subprocess, sys
+
+          ps_script = "source/tools/prepare-openmw-051-runtime.ps1"
+          if os.path.exists(ps_script):
+              res = subprocess.run(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script], capture_output=True, text=True)
+              print("pwsh stdout:", res.stdout)
+              print("pwsh stderr:", res.stderr)
+
+          omwfx_dir = "source/app/src/main/assets/android_omwfx"
+          os.makedirs(omwfx_dir, exist_ok=True)
+          omwfx_path = os.path.join(omwfx_dir, "android_optics_051.omwfx")
+
+          if not os.path.exists(omwfx_path) and os.path.exists(ps_script):
+              with open(ps_script, "r", encoding="utf-8", errors="ignore") as f:
+                  ps_text = f.read()
+              m = re.search(r"@'\s*(.*?)\s*'@", ps_text, re.DOTALL)
+              if m:
+                  with open(omwfx_path, "w", encoding="utf-8") as out:
+                      out.write(m.group(1).strip() + "\n")
+
+          res_dir = "source/app/src/main/assets/libopenmw/resources"
+          if not os.path.isdir(res_dir) or len(os.listdir(res_dir)) == 0:
+              print("ERROR: Runtime assets missing at", res_dir)
+              sys.exit(1)
+          print("Runtime assets verified:", os.listdir(res_dir))
+
+          so_path = "source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
+          sha_file = "source/buildscripts/openmw-051-0522-libopenmw.sha256"
+          if os.path.exists(so_path):
+              h = hashlib.sha256(open(so_path, "rb").read()).hexdigest()
+              os.makedirs(os.path.dirname(sha_file), exist_ok=True)
+              with open(sha_file, "w") as sf:
+                  sf.write(h + "\n")
+              print("Updated libopenmw.so SHA256:", h)
+          EOF
+          python3 verify_assets.py
+          rm -f verify_assets.py
 
       - name: Assemble Mainline Release APK
         working-directory: source
         run: |
-          chmod +x ./gradlew
           ./gradlew assembleMainlineRelease --no-daemon
 
       - name: Sign APK as OpenMW-0.51-Mali-Valhall-v1.apk
         run: |
-          APK_IN=$(find source/app/build/outputs/apk -name "*.apk" | head -n 1)
-          echo "Found APK: $APK_IN"
-          keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=MaliValhall,O=OpenMW,C=MY"
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
-          "$APKSIGNER" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out OpenMW-0.51-Mali-Valhall-v1.apk "$APK_IN"
+          APK_PATH=$(find source/app/build/outputs/apk/mainline/release -name "*.apk" | head -n 1)
+          echo "Found APK: $APK_PATH"
+          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -n 1)
+          mkdir -p out_apk
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_PATH" out_apk/aligned.apk
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out out_apk/OpenMW-0.51-Mali-Valhall-v1.apk out_apk/aligned.apk
 
       - name: Upload OpenMW-0.51-Mali-Valhall-v1 APK
         uses: actions/upload-artifact@v4
         with:
           name: OpenMW-0.51-Mali-Valhall-v1
-          path: OpenMW-0.51-Mali-Valhall-v1.apk
-          retention-days: 14
+          path: out_apk/OpenMW-0.51-Mali-Valhall-v1.apk
+          retention-days: 30
