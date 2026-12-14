@@ -33,6 +33,7 @@ jobs:
           path: |
             source/buildscripts/build
             source/app/src/main/jniLibs
+            source/app/src/main/assets
           key: ${{ runner.os }}-openmw-mali-valhall-v1-${{ hashFiles('source/buildscripts/build.sh') }}
           restore-keys: |
             ${{ runner.os }}-openmw-mali-valhall-v1-
@@ -41,33 +42,52 @@ jobs:
         run: |
           find . -type f -name "*.sh" -exec chmod +x {} +
           chmod +x source/gradlew || true
-          if ! grep -q "cortex-a78" source/buildscripts/build.sh; then
-            sed -i '1i export CXXFLAGS="${CXXFLAGS} -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"' source/buildscripts/build.sh
-            sed -i '1i export CFLAGS="${CFLAGS} -mcpu=cortex-a78 -mtune=cortex-a78 -O3 -DNDEBUG -flto=thin"' source/buildscripts/build.sh
-            echo "Injected Cortex-A78 Mali flags into build.sh"
+          sed -i 's/-march=armv8-a/-march=armv8.2-a+dotprod+fp16 -mcpu=cortex-a78 -mtune=cortex-a78/g' source/buildscripts/build.sh
+          sed -i 's/-O2/-O3 -mcpu=cortex-a78 -mtune=cortex-a78 -DNDEBUG -flto=thin/g' source/buildscripts/build.sh
+
+      - name: Compile OpenMW ARM64 Engine
+        working-directory: source/buildscripts
+        run: |
+          ./build.sh --arch arm64 --lto
+
+      - name: Package Runtime Assets & Update SHA-256 Gate
+        run: |
+          echo "=== Inspecting buildscripts output ==="
+          find source/buildscripts -maxdepth 4
+          echo "=== Inspecting app assets ==="
+          find source/app/src/main/assets -maxdepth 4 || true
+
+          if [ -d "source/buildscripts/build/arm64/openmw-prefix/share/games/openmw/resources" ]; then
+            mkdir -p source/app/src/main/assets/libopenmw
+            rm -rf source/app/src/main/assets/libopenmw/resources
+            cp -r source/buildscripts/build/arm64/openmw-prefix/share/games/openmw/resources source/app/src/main/assets/libopenmw/resources
+          elif [ -d "source/buildscripts/build/arm64/openmw-prefix/resources" ]; then
+            mkdir -p source/app/src/main/assets/libopenmw
+            rm -rf source/app/src/main/assets/libopenmw/resources
+            cp -r source/buildscripts/build/arm64/openmw-prefix/resources source/app/src/main/assets/libopenmw/resources
           fi
 
-      - name: Compile OpenMW ARM64 Engine & Package Runtime Assets
-        working-directory: source/tools
-        run: |
-          bash ./build-openmw-051-0522.sh
+          if [ -d "source/buildscripts/build/arm64/openmw-prefix/etc/openmw" ]; then
+            mkdir -p source/app/src/main/assets/libopenmw/etc
+            cp -rn source/buildscripts/build/arm64/openmw-prefix/etc/openmw/* source/app/src/main/assets/libopenmw/etc/ || true
+          fi
 
-      - name: Verify Runtime Assets & Update SHA-256 Gate
-        run: |
           if [ -f "source/tools/prepare-openmw-051-runtime.ps1" ]; then
             pwsh -NoProfile -ExecutionPolicy Bypass -File source/tools/prepare-openmw-051-runtime.ps1 || true
           fi
+
           if [ ! -d "source/app/src/main/assets/libopenmw/resources" ] || [ -z "$(ls -A source/app/src/main/assets/libopenmw/resources)" ]; then
-            echo "ERROR: Runtime assets missing at source/app/src/main/assets/libopenmw/resources"
+            echo "ERROR: Runtime assets still missing! Searching for resources folder:"
+            find source -name "resources" -type d
             exit 1
           fi
-          echo "Runtime assets verified successfully"
+
           SO_PATH="source/app/src/main/jniLibs/arm64-v8a/libopenmw.so"
           SHA_FILE="source/buildscripts/openmw-051-0522-libopenmw.sha256"
           if [ -f "$SO_PATH" ]; then
             mkdir -p "$(dirname "$SHA_FILE")"
             sha256sum "$SO_PATH" | awk '{print $1}' > "$SHA_FILE"
-            echo "Updated libopenmw.so SHA256: $(cat "$SHA_FILE")"
+            echo "Updated SHA-256: $(cat "$SHA_FILE")"
           fi
 
       - name: Assemble Mainline Release APK
